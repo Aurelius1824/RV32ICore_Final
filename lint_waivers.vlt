@@ -1,0 +1,5 @@
+`verilator_config
+// lint_waivers.vlt -- one line per waiver: the rule, where it applies, and above it, the reason.
+// SPEC.md, Memory map: index = (addr >> 2) mod WORDS. The other address bits are unused by design.
+lint_off -rule UNUSEDSIGNAL -file "*rv32i_imem.sv" -match "*'addr'*"
+lint_off -rule UNUSEDSIGNAL -file "*rv32i_dmem.sv" -match "*'addr'*"
