@@ -2,8 +2,8 @@
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, RisingEdge
-from models.rv32i_model import BEQ, OP_STORE, RV32I, XMASK
+from cocotb.triggers import FallingEdge, RisingEdge, Timer
+from models.rv32i_model import BEQ, OP_LOAD, OP_STORE, RV32I, XMASK
 
 WORDS = 64                      # words in each memory (SPEC.md, Memory map)
 HALT = BEQ(0, 0, 0)             # a branch to itself: the program stops here
@@ -34,6 +34,45 @@ class CoreEnv:
             imm -= 1 << 12
         ea = (self.iss.reg((word >> 15) & 0x1F) + imm) & XMASK
         return (ea >> 2) % WORDS
+
+    def _check_outputs(self, word, where):
+        """Check rv32i_core combinational ports right before the rising clock edge."""
+        d = self.dut
+        opcode = word & 0x7F
+        bad = []
+
+        got_imem = self._read_int(d.u_core.imem_addr, "imem_addr")
+        if got_imem != self.iss.pc:
+            bad.append(f"imem_addr = {got_imem:#010x}, expected {self.iss.pc:#010x}")
+
+        got_we = self._read_int(d.u_core.dmem_we, "dmem_we")
+        want_we = 1 if opcode == OP_STORE else 0
+        if got_we != want_we:
+            bad.append(f"dmem_we = {got_we}, expected {want_we}")
+
+        if opcode in (OP_LOAD, OP_STORE):
+            rs1 = (word >> 15) & 0x1F
+            if opcode == OP_LOAD:
+                imm = (word >> 20) & 0xFFF
+            else:   # OP_STORE
+                imm = (((word >> 25) & 0x7F) << 5) | ((word >> 7) & 0x1F)
+            if imm & 0x800: # sign-extend negative S-immediates
+                imm -= 1 << 12
+
+            want_addr = (self.iss.reg(rs1) + imm) & XMASK
+            got_addr = self._read_int(d.u_core.dmem_addr, "dmem_addr")
+
+            if got_addr != want_addr:
+                bad.append(f"dmem_addr = {got_addr:#010x}, expected {want_addr:#010x}")
+
+        if opcode == OP_STORE:
+            rs2 = (word >> 20) & 0x1F
+            want_wdata = self.iss.reg(rs2)
+            got_wdata = self._read_int(d.u_core.dmem_wdata, "dmem_wdata")
+            if got_wdata != want_wdata:
+                bad.append(f"dmem_wdata = {got_wdata:#010x}, expected {want_wdata:#010x}")
+
+        assert not bad, f"{where} (pre-edge): " + "; ".join(bad[:6])
 
     async def load(self, program, data=None, regs=None):
         """Driver: put a program in by the back door, then let reset go."""
@@ -80,19 +119,29 @@ class CoreEnv:
                 self.watch(word, self.iss)
 
             store_idx = self._store_index(word)   # compute before ISS steps
+
+            # Inside run(), right before `await Timer(1, units="ns")`:
+            sel = self.checked % 32
+            self.dut.dbg_sel.value = sel
+
+            # The ISS runs first, so it can tell us what the core should do on this instruction.
+            await Timer(1, units="ns")
+            if check:
+                where = f"{name}: instruction {k} at pc {pc:#x} (word {word:#010x})"
+                self._check_outputs(word, where)
+
             self.iss.step()                       # the reference runs it first
 
             await RisingEdge(self.dut.clk)        # the core runs it on this edge
             await FallingEdge(self.dut.clk)       # its new state has settled by here
 
             if check:
-                where = f"{name}: instruction {k} at pc {pc:#x} (word {word:#010x})"
                 self.check(where, store_idx=store_idx)
                 if self.halted:
                     self.check_dmem(f"{name}: dmem at halt")
                 self.checked += 1
 
-    def check(self, where, store_idx=None):
+    def check(self, where, store_idx=None, dbg_sel=None):
         """Scoreboard: pc, x0..x31, and (after a store) the target dmem word."""
         d = self.dut
         bad = []
@@ -117,6 +166,14 @@ class CoreEnv:
             if got != want:
                 bad.append(f"dmem[{store_idx}] = {got:#010x}, ISS says {want:#010x}")
 
+        # Check the debug port, if the test has selected one of the 32 registers to read.
+        if dbg_sel is not None:
+            got_dbg = self._read_int(d.dbg_reg, f"dbg_reg[{dbg_sel}]")
+            want_dbg = 0 if dbg_sel == 0 else self.iss.reg(dbg_sel)
+            if got_dbg != want_dbg:
+                bad.append(f"dbg_reg[{dbg_sel}] = {got_dbg:#010x}, expected {want_dbg:#010x}")
+        
+
         assert not bad, f"{where}: " + "; ".join(bad[:6])
 
     def check_dmem(self, where):
@@ -131,7 +188,7 @@ class CoreEnv:
                 bad.append(f"dmem[{i}] = {got:#010x}, ISS says {want:#010x}")
 
         assert not bad, f"{where}: " + "; ".join(bad[:6])
-
+        
     async def pulse_reset(self):
         """Assert rst_n for one clock at HALT; pc must return to 0 and regs stay."""
         assert self.halted, "pulse_reset should only run while the core sits at HALT"

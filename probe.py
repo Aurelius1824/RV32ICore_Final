@@ -24,8 +24,8 @@ for _ in range(20):
     iss.dmem, regs = random_state()
     iss.regs = [0] + regs[1:]
 
-    while words[iss.pc >> 2] != HALT:
-        word = words[iss.pc >> 2]
+    while words[(iss.pc >> 2) % 64] != HALT:
+        word = words[(iss.pc >> 2) % 64]  # wrap around to avoid out-of-bounds
 
         kind = kind_of(word)
         rs1, rs2 = (word >> 15) & 31, (word >> 20) & 31

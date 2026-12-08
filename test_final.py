@@ -2,9 +2,10 @@ import os
 import random
 import cocotb
 
-from models.rv32i_model import ADD, ADDI, BEQ, LW, SW, JAL
+from models.rv32i_model import ADD, ADDI, AND, ANDI, BEQ, JAL, LW, OR, ORI, SUB, SW, XOR
 from env.core_env import HALT, CoreEnv
 from cocotb_coverage.coverage import coverage_db
+from cocotb.triggers import Timer
 from env.coverage import pct, sample
 from env.stimulus import Instr, random_program, random_state
 
@@ -47,8 +48,7 @@ async def test_random_programs(dut):
             pool=random.choice([4, 8, 32])
         )
 
-        data, regs = random_state()
-
+        data, regs = random_state(full_32bit=(p % 3 == 2))
         await env.load(words, data=data, regs=regs)
 
         while not env.halted:
@@ -56,6 +56,12 @@ async def test_random_programs(dut):
                 1,
                 f"seed {SEED:#x} program {p}"
             )
+
+        # Adversarial mid-run reset on every 10th program: reset pc -> 0, keep live regs, rerun to HALT
+        if p % 10 == 9:
+            await env.pulse_reset()
+            while not env.halted:
+                await env.run(1, f"seed {SEED:#x} program {p} post-reset")
 
         curve.append(
             f"{p + 1},{env.checked},"
@@ -228,8 +234,141 @@ async def test_store_offsets(dut):
     while not env.halted:
         await env.run(1, "store_offsets")
 
-    coverage_db.report_coverage(dut._log.info, bins=True)
     
+
+@cocotb.test()
+async def test_debug_port(dut):
+    """SPEC observability hook: dbg_reg reads 0 for x0 (even when poisoned) and regs[i] for x1..x31."""
+    env = CoreEnv(dut)
+    regs = [0] + [0xA5000000 | (i << 8) | i for i in range(1, 32)]
+    await env.load([HALT], regs=regs)
+
+    for i in range(32):
+        dut.dbg_sel.value = i
+        await Timer(1, units="ns")
+        got = env._read_int(dut.dbg_reg, f"dbg_reg[{i}]")
+        want = 0 if i == 0 else regs[i]
+        assert got == want, f"dbg_sel={i}: dbg_reg={got:#010x}, expected {want:#010x}"
+    dut.dbg_sel.value = 0
+
+
+@cocotb.test()
+async def test_alu_and_imm_corners(dut):
+    """F1-F8: walking-1 carry/borrow across bits 0..31, truth tables, and I-imm sign extension."""
+    env = CoreEnv(dut)
+
+    # Part A: bitwise truth tables, overflow/underflow, and negative/positive I-immediates
+    regs = [0] * 32
+    regs[1] = 0x55555555
+    regs[2] = 0x33333333
+    regs[3] = 0x7FFFFFFF
+    regs[4] = 0x80000000
+    regs[5] = 0xFFFF0000
+    regs[6] = 0x00000000
+
+    await env.load([
+        AND(7, 1, 2),       # all 4 bitwise input pairs across 32 bits
+        OR(8, 1, 2),
+        XOR(9, 1, 2),
+        ADD(10, 3, 3),      # 0x7FFFFFFF + 0x7FFFFFFF (signed overflow)
+        ADDI(11, 3, 1),     # 0x7FFFFFFF + 1 -> 0x80000000
+        SUB(12, 4, 3),      # 0x80000000 - 0x7FFFFFFF -> 1
+        SUB(13, 6, 3),      # 0 - 0x7FFFFFFF (borrow)
+        ADDI(14, 5, -1),    # sign-extend -1 (also imm[10] == 1)
+        ADDI(15, 5, -2048), # min 12-bit imm
+        ADDI(16, 5, 1024),  # imm[10] == 1 (catches funct7[5] leaking into OP_ITYPE)
+        ADDI(17, 5, 2047),  # max 12-bit imm
+        ANDI(18, 5, -1),    # must preserve upper bits 0xFFFF0000 (catches zero-extend)
+        ANDI(19, 5, -2048), # 0xFFFF0000 & 0xFFFFF800
+        ORI(20, 6, -1),     # must set upper bits to 0xFFFFFFFF (catches zero-extend)
+        ORI(21, 6, -2048),  # 0 | 0xFFFFF800
+        HALT,
+    ], regs=regs)
+    while not env.halted:
+        await env.run(1, "alu_imm_corners")
+
+    # Part B: walking-1 across every bit lane 0..31 for ADD, SUB, AND, OR, XOR
+    walk_prog = [
+        ADD(4, 1, 1),       # carry out of bit b into bit b+1
+        SUB(5, 1, 3),       # (1 << b) - 0xFFFFFFFF
+        SUB(6, 0, 1),       # 0 - (1 << b) (borrow from bit b upward)
+        AND(7, 1, 3),
+        OR(8, 2, 1),
+        XOR(9, 3, 1),
+        HALT,
+    ]
+    for b in range(32):
+        mask = 1 << b
+        r = [0] * 32
+        r[1] = mask
+        r[2] = 0xFFFFFFFF ^ mask
+        r[3] = 0xFFFFFFFF
+        await env.load(walk_prog, regs=r)
+        while not env.halted:
+            await env.run(1, f"alu_bit_{b}")
+
+@cocotb.test()
+async def test_all_regs_and_x0(dut):
+    """F1-F12, F14: unique fingerprints across x1..x31, x0 write-guard on every writing op, BEQ with x0."""
+    env = CoreEnv(dut)
+    uniq = [0] + [0xA5000000 | (i << 8) | i for i in range(1, 32)]
+
+    # Read every register x1..x31 as both rs1 and rs2
+    prog_read = [ADD(1, i, 32 - i) for i in range(1, 32)] + [HALT]
+    await env.load(prog_read, regs=uniq)
+    while not env.halted:
+        await env.run(1, "regs_read_unique")
+
+    # Write every register x1..x31 uniquely
+    prog_write = [ADDI(i, 0, i * 17) for i in range(1, 32)] + [HALT]
+    await env.load(prog_write, regs=uniq)
+    while not env.halted:
+        await env.run(1, "regs_write_unique")
+
+    # Aim every writing instruction at x0 + test BEQ reading x0 vs a zero register
+    regs = list(uniq)
+    regs[3] = 0
+    await env.load([
+        ADD(0, 1, 2),
+        SUB(0, 1, 2),
+        AND(0, 1, 2),
+        OR(0, 1, 2),
+        XOR(0, 1, 2),
+        ADDI(0, 1, 123),
+        ANDI(0, 1, -1),
+        ORI(0, 1, 123),
+        LW(0, 3, 0),
+        SW(0, 3, 4),        # must store 0 (not X0_POISON) to dmem[1]
+        JAL(0, 4),          # link aimed at x0
+        BEQ(0, 3, 8),       # x0 == x3 (0 == 0) -> must take (catches unmasked rs1 in BEQ)
+        HALT,               # trap if BEQ(0, 3) failed
+        BEQ(3, 0, 8),       # x3 == x0 (0 == 0) -> must take (catches unmasked rs2 in BEQ)
+        HALT,               # trap if BEQ(3, 0) failed
+        HALT,               # expected finish
+    ], data=[0xCAFEBABE] * 64, regs=regs)
+    while not env.halted:
+        await env.run(1, "x0_all_ops")
+
+@cocotb.test()
+async def test_outside_the_table(dut):
+    """F13: all 122 unlisted opcodes behave as pure NOPs even with active rd/rs1/rs2/imm fields."""
+    env = CoreEnv(dut)
+    valid_ops = {0x33, 0x13, 0x03, 0x23, 0x63, 0x6F}
+    regs = [0] * 32
+    regs[1] = 0x00000010
+    regs[2] = 0x00000010
+    dmem = [0xCAFEBABE] * 64
+
+    for op in range(128):
+        if op in valid_ops:
+            continue
+        # Active fields: funct7=0x5A (negative imm), rs2=2, rs1=1, funct3=3, rd=5
+        word = (0x5A << 25) | (2 << 20) | (1 << 15) | (3 << 12) | (5 << 7) | op
+        await env.load([word, HALT], data=dmem, regs=regs)
+        await env.run(1, f"outside_op_{op:#04x}")
+
+    coverage_db.report_coverage(dut._log.info, bins=True)
+        
     coverage_db.export_to_yaml(
         filename=os.path.join(HERE, "coverage.yml")
     )

@@ -75,18 +75,22 @@ async def test_smoke(dut):
     dut.dbg_sel.value = 0
     dut.dbg_dmem_idx.value = 0
     dut.rst_n.value = 0
+
     for _ in range(3):
         await RisingEdge(dut.clk)
+
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
 
     # run the program
     for _ in range(RUN_CYCLES):
         await RisingEdge(dut.clk)
+
     await FallingEdge(dut.clk)
 
     # scoreboard architectural registers written by the program
     checked = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    
     for idx in checked:
         got = await _read_reg(dut, idx)
         want = iss.reg(idx)

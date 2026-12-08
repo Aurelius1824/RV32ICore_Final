@@ -1,0 +1,63 @@
+# mutants_mine.yaml -- 15 adversarial bugs across F1-F16 and core ports
+dut: rv32i_core.sv
+mutants:
+  - id: or_clears_bit0
+    desc: "F4, F8: OR/ORI always clears bit 0 of the result"
+    find: "ALU_OR:  alu_result = rs1_val | alu_b;"
+    replace: "ALU_OR:  alu_result = (rs1_val | alu_b) & ~32'd1;"
+  - id: sub_ignores_upper_rs2
+    desc: "F2: SUB zeroes bits [31:16] of rs2 (only fails when rs2 >= 65536)"
+    find: "ALU_SUB: alu_result = rs1_val - alu_b;"
+    replace: "ALU_SUB: alu_result = rs1_val - {16'd0, alu_b[15:0]};"
+  - id: imm_i_zero_ext
+    desc: "F6-F9: I-type immediates are zero-extended instead of sign-extended"
+    find: "assign imm_i = {{20{instr[31]}}, instr[31:20]};"
+    replace: "assign imm_i = {20'd0, instr[31:20]};"
+  - id: imm_s_zero_ext
+    desc: "F10 (observability): S-type immediate zero-extended; hidden by 64-word dmem wrap"
+    find: "assign imm_s = {{20{instr[31]}}, instr[31:25], instr[11:7]};"
+    replace: "assign imm_s = {20'd0, instr[31:25], instr[11:7]};"
+  - id: sw_uses_imm_i
+    desc: "F10: SW decodes I-type immediate instead of split S-type immediate"
+    find: "imm       = imm_s;"
+    replace: "imm       = imm_i;"
+  - id: imm_b_bit11_sign
+    desc: "F11 (reachability): BEQ bit 11 wired to sign bit; invisible on small +/- offsets"
+    find: "assign imm_b = {{19{instr[31]}}, instr[31], instr[7], instr[30:25], instr[11:8], 1'b0};"
+    replace: "assign imm_b = {{19{instr[31]}}, instr[31], instr[31], instr[30:25], instr[11:8], 1'b0};"
+  - id: beq_low16_only
+    desc: "F11: BEQ only compares bits [15:0] of rs1 and rs2"
+    find: "assign beq_taken = branch & (rs1_val == rs2_val);"
+    replace: "assign beq_taken = branch & (rs1_val[15:0] == rs2_val[15:0]);"
+  - id: imm_j_drops_hi
+    desc: "F12 (reachability): JAL replaces imm[19:12] with sign bit; invisible on small +/- jumps"
+    find: "assign imm_j = {{11{instr[31]}}, instr[31], instr[19:12], instr[20], instr[30:21], 1'b0};"
+    replace: "assign imm_j = {{11{instr[31]}}, instr[31], {8{instr[31]}}, instr[20], instr[30:21], 1'b0};"
+  - id: jal_backward_wrong
+    desc: "F12: negative JAL uses imm_i instead of imm_j"
+    find: "imm       = imm_j;"
+    replace: "imm       = instr[31] ? imm_i : imm_j;"
+  - id: nop_writes_lui
+    desc: "F13 (security): unlisted opcode 0x37 (LUI) enables reg_write instead of NOP"
+    find: "default: ;"
+    replace: "default: reg_write = (opcode == 7'b0110111);"
+  - id: x0_write_guard_removed
+    desc: "F14: register file drops the rd != 0 write guard"
+    find: "if (reg_write && (rd != 5'd0)) regs[rd] <= wb_data;"
+    replace: "if (reg_write) regs[rd] <= wb_data;"
+  - id: x0_rs2_read_unmasked
+    desc: "F14: rs2 read skips the x0 == 0 mux (tests X0_POISON tripwire)"
+    find: "assign rs2_val = (rs2 == 5'd0) ? '0 : regs[rs2];"
+    replace: "assign rs2_val = regs[rs2];"
+  - id: dmem_addr_masks_hi
+    desc: "F15 (observability): dmem_addr zeroes bits [31:8]; invisible through 64-word dmem"
+    find: "assign dmem_addr  = alu_result;"
+    replace: "assign dmem_addr  = {24'd0, alu_result[7:0]};"
+  - id: reset_sets_pc_4
+    desc: "F16 (reachability): mid-run reset sets pc to 4 when pc != 0 (passes initial reset)"
+    find: "if (!rst_n) pc <= '0;"
+    replace: "if (!rst_n) pc <= (pc == 32'd0) ? 32'd0 : 32'd4;"
+  - id: dbg_reg_x0_unmasked
+    desc: "SPEC debug hook (observability): dbg_reg exposes raw regs[0] instead of 0"
+    find: "assign dbg_reg = (dbg_sel == 5'd0) ? '0 : regs[dbg_sel];"
+    replace: "assign dbg_reg = regs[dbg_sel];"

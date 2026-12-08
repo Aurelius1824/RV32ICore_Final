@@ -7,8 +7,10 @@ from models.rv32i_model import (
     ADD, ADDI, AND, ANDI, BEQ, JAL,
     LW, OR, ORI, SUB, SW, XOR
 )
-
 from env.core_env import HALT
+
+WRAP_B = [0, 0, 0, 0, 1, 2, 4, 8, 12]                 # +0..+3072 B (non-negative: keeps BEQ forward)
+WRAP_J = [-4096, -16, -1, 0, 0, 0, 0, 1, 8, 128, 2048]  # exercises JAL bits 8..20 and sign
 
 K_LW, K_SW, K_BEQ, K_JAL = 8, 9, 10, 11
 LAST = 63
@@ -98,10 +100,11 @@ class Instr:
         if k == K_SW:
             return SW(rs2, rs1, imm)
 
+        # forward-only branches and jumps, with occasional long hops to exercise the 12-bit offset encoding
         if k == K_BEQ:
-            return BEQ(rs1, rs2, offset)
-
-        return JAL(rd, offset)
+            return BEQ(rs1, rs2, offset + 256 * random.choice(WRAP_B))
+        
+        return JAL(rd, offset + 256 * random.choice(WRAP_J))
 
     
 def random_program(it, pool=32):
@@ -118,9 +121,14 @@ def random_program(it, pool=32):
     return words + [HALT]
 
 
-def random_state():
-    """Pick 4 values per program from VALUES so registers still collide for beq,
-    while covering all 32-bit corners across the 30-program run."""
+def random_state(full_32bit=False):
+    """Starting (data memory, registers): either a 3-value corner palette 
+    or full 32-bit noise."""
+    if full_32bit:
+        return (
+            [random.getrandbits(32) for _ in range(64)],
+            [random.getrandbits(32) for _ in range(32)]
+        )
     palette = random.sample(VALUES, 3)  # same 1-in-3 collision rate as the guide, across all 9 corners
     return (
         [random.choice(palette) for _ in range(64)],
