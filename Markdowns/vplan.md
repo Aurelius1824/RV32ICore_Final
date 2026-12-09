@@ -2,7 +2,7 @@
 
 **Author:** Christian (Team G14; drafted with AI assistance — see `CONTRIBUTIONS.md`)  
 **Spec version:** `SPEC.md` as shipped with the Final Project packet  
-**Date:** 2026-12-08
+**Date:** 2026-12-10
 
 > A vplan is an argument that "done" is definable before you write tests. Every
 > row here should be something you could defend in a signoff meeting. Rows you

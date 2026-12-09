@@ -2,21 +2,21 @@ import os
 import random
 import cocotb
 
-from models.rv32i_model import ADD, ADDI, AND, ANDI, BEQ, JAL, LW, OR, ORI, SUB, SW, XOR
-from env.core_env import HALT, CoreEnv
-from cocotb_coverage.coverage import coverage_db
 from cocotb.triggers import Timer
+from cocotb_coverage.coverage import coverage_db
+from env.core_env import HALT, CoreEnv
 from env.coverage import pct, sample
 from env.stimulus import Instr, random_program, random_state
+from models.rv32i_model import ADD, ADDI, AND, ANDI, BEQ, JAL, LW, OR, ORI, SUB, SW, XOR
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = int(os.environ.get("SEED", "0xC0FFEE"), 0)  # the default is the seed you report
 PROGRAMS = 30
 
+
 @cocotb.test()
 async def test_first_program(dut):
     """F1, F6, F9, F10: add, addi, lw, sw through the new environment."""
-
     env = CoreEnv(dut)
 
     await env.load([
@@ -24,38 +24,33 @@ async def test_first_program(dut):
         ADD(2, 1, 1),
         SW(2, 0, 16),
         LW(3, 0, 16),
-        HALT
+        HALT,
     ])
 
     await env.run(8, "first")
 
-    dut._log.info(
-        f"checked {env.checked} instructions against the ISS"
-    )
+    dut._log.info(f"checked {env.checked} instructions against the ISS")
+
 
 @cocotb.test()
 async def test_random_programs(dut):
     """F1-F12: constrained-random programs, every instruction checked against the ISS."""
-
-    random.seed(SEED)                     # pyvsc draws from Python's random module
+    random.seed(SEED)  # pyvsc draws from Python's random module
     env, it, curve = CoreEnv(dut), Instr(), []
 
-    env.watch = sample                    # coverage sees every instruction
+    env.watch = sample  # coverage sees every instruction
 
     for p in range(PROGRAMS):
         words = random_program(
             it,
-            pool=random.choice([4, 8, 32])
+            pool=random.choice([4, 8, 32]),
         )
 
         data, regs = random_state(full_32bit=(p % 3 == 2))
         await env.load(words, data=data, regs=regs)
 
         while not env.halted:
-            await env.run(
-                1,
-                f"seed {SEED:#x} program {p}"
-            )
+            await env.run(1, f"seed {SEED:#x} program {p}")
 
         # Adversarial mid-run reset on every 10th program: reset pc -> 0, keep live regs, rerun to HALT
         if p % 10 == 9:
@@ -69,9 +64,7 @@ async def test_random_programs(dut):
             f"{pct('rv.beq_taken_x_dir'):.1f}"
         )
 
-    dut._log.info(
-        f"checked {env.checked} instructions against the ISS"
-    )
+    dut._log.info(f"checked {env.checked} instructions against the ISS")
 
     with open(os.path.join(HERE, "curve.csv"), "w") as fh:
         fh.write(
@@ -80,29 +73,24 @@ async def test_random_programs(dut):
             + "\n"
         )
 
+
 @cocotb.test()
 async def test_loop_backward(dut):
     """F11: beq backward, taken and then not taken: the two cells random cannot reach."""
-
     env = CoreEnv(dut)
     env.watch = sample
 
     await env.load([
-        ADDI(1, 0, 1),     # 0x00  x1 = 1
-        ADD(2, 2, 1),      # 0x04  x2 = x2 + 1     (1 then 2)
-        BEQ(2, 1, -4),     # 0x08  back to 0x04 while x2 == x1
-        HALT               # 0x0C
+        ADDI(1, 0, 1),   # 0x00  x1 = 1
+        ADD(2, 2, 1),    # 0x04  x2 = x2 + 1     (1 then 2)
+        BEQ(2, 1, -4),   # 0x08  back to 0x04 while x2 == x1
+        HALT,            # 0x0C
     ])
 
     await env.run(6, "loop")
 
     assert env.halted, "the loop did not end at the halt"
 
-    coverage_db.report_coverage(dut._log.info, bins=True)
-
-    coverage_db.export_to_yaml(
-        filename=os.path.join(HERE, "coverage.yml")
-    )
 
 @cocotb.test()
 async def test_jal_backward(dut):
@@ -122,12 +110,12 @@ async def test_jal_backward(dut):
 
     assert env.halted, "the jal did not end at the halt"
 
-    
 
 @cocotb.test()
 async def test_large_offsets(dut):
     """F11, F12: exercise every upper immediate bit of BEQ (6..12) and JAL (6..20)."""
     env = CoreEnv(dut)
+    env.watch = sample
 
     # Part A: bits 8..12 of BEQ and bits 8..20 of JAL.
     # Jumping by (multiple of 256) + 4 lands on the very next word in the 64-word imem
@@ -161,6 +149,7 @@ async def test_large_offsets(dut):
     while not env.halted:
         await env.run(1, "large_offsets_mid")
 
+
 @cocotb.test()
 async def test_reset_midrun(dut):
     """F16: mid-run reset returns pc to 0 while keeping register values intact."""
@@ -181,6 +170,7 @@ async def test_reset_midrun(dut):
         await env.run(1, "after_reset")
 
     assert env.iss.reg(1) == 10, f"expected x1 = 10 after rerun, got {env.iss.reg(1)}"
+
 
 @cocotb.test()
 async def test_beq_operands(dut):
@@ -207,10 +197,12 @@ async def test_beq_operands(dut):
         while not env.halted:
             await env.run(1, f"beq_bit_{b}")
 
+
 @cocotb.test()
 async def test_store_offsets(dut):
     """F9, F10, F15: SW/LW split immediates, negative offsets, and high-bit aliasing."""
     env = CoreEnv(dut)
+    env.watch = sample
 
     regs = [0] * 32
     regs[1] = 32           # word 8 (0x20)
@@ -234,7 +226,6 @@ async def test_store_offsets(dut):
     while not env.halted:
         await env.run(1, "store_offsets")
 
-    
 
 @cocotb.test()
 async def test_debug_port(dut):
@@ -256,6 +247,7 @@ async def test_debug_port(dut):
 async def test_alu_and_imm_corners(dut):
     """F1-F8: walking-1 carry/borrow across bits 0..31, truth tables, and I-imm sign extension."""
     env = CoreEnv(dut)
+    env.watch = sample
 
     # Part A: bitwise truth tables, overflow/underflow, and negative/positive I-immediates
     regs = [0] * 32
@@ -307,6 +299,7 @@ async def test_alu_and_imm_corners(dut):
         while not env.halted:
             await env.run(1, f"alu_bit_{b}")
 
+
 @cocotb.test()
 async def test_all_regs_and_x0(dut):
     """F1-F12, F14: unique fingerprints across x1..x31, x0 write-guard on every writing op, BEQ with x0."""
@@ -349,6 +342,7 @@ async def test_all_regs_and_x0(dut):
     while not env.halted:
         await env.run(1, "x0_all_ops")
 
+
 @cocotb.test()
 async def test_outside_the_table(dut):
     """F13: all 122 unlisted opcodes behave as pure NOPs even with active rd/rs1/rs2/imm fields."""
@@ -367,8 +361,40 @@ async def test_outside_the_table(dut):
         await env.load([word, HALT], data=dmem, regs=regs)
         await env.run(1, f"outside_op_{op:#04x}")
 
-    coverage_db.report_coverage(dut._log.info, bins=True)
-        
-    coverage_db.export_to_yaml(
-        filename=os.path.join(HERE, "coverage.yml")
+
+@cocotb.test()
+async def test_decode_holes(dut):
+    """F13 (security measurement, log only): unlisted funct3/funct7 under valid opcodes."""
+    env = CoreEnv(dut)
+    regs = [0] * 32
+    regs[1] = 0x00000010
+    regs[2] = 0x00000010   # equal so rogue branches take
+    dmem = [0xCAFEBABE] * 64
+
+    # Sample unlisted funct3/funct7 pairs under the 5 table opcodes that have funct3
+    probes = []
+    for f3 in range(8):
+        for f7 in (0x00, 0x01, 0x20, 0x21, 0x40, 0x7F):
+            if (f3, f7) not in {(0, 0x00), (0, 0x20), (7, 0x00), (6, 0x00), (4, 0x00)}:
+                probes.append((f7 << 25) | (2 << 20) | (1 << 15) | (f3 << 12) | (5 << 7) | 0x33)
+    for op, valid_f3 in ((0x13, {0, 6, 7}), (0x03, {2}), (0x23, {2}), (0x63, {0})):
+        for f3 in range(8):
+            if f3 not in valid_f3:
+                probes.append((0x01 << 25) | (2 << 20) | (1 << 15) | (f3 << 12) | (5 << 7) | op)
+
+    changed = 0
+    for w in probes:
+        await env.load([w, HALT], data=dmem, regs=regs)
+        before = env.state()
+        await env.run(1, "decode_hole", check=False)   # log only: clean RTL violates SPEC here
+        after = env.state()
+        # A pure NOP leaves regs and dmem untouched and advances pc by 4
+        if after[0] != before[0] or after[1] != before[1] or after[2] != before[2] + 4:
+            changed += 1
+
+    dut._log.info(
+        f"decode_holes: {changed}/{len(probes)} unlisted funct3/funct7 encodings changed state"
     )
+
+    coverage_db.report_coverage(dut._log.info, bins=True)
+    coverage_db.export_to_yaml(filename=os.path.join(HERE, "coverage.yml"))
